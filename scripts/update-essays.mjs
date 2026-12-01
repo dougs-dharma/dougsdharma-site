@@ -1,7 +1,8 @@
 // Fetches the latest essays from Substack and rewrites the block between
 // <!-- ESSAYS:START --> and <!-- ESSAYS:END --> in index.html.
 //
-// Tries several sources in order and uses the first that returns posts:
+// Asks every source below and uses the one whose newest essay is most recent
+// (a relay can answer with a stale cached copy); ties go to the earlier one:
 //   1. feed2json   — relay that reads the feed and returns JSON Feed
 //   2. Substack's own JSON API, directly  (/api/v1/posts)
 //   3. The RSS feed, directly             (/feed)
@@ -32,13 +33,20 @@ export function esc(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// Accepts ISO 8601 (Substack API), RFC 822 (RSS), or rss2json's
-// "YYYY-MM-DD HH:MM:SS" (UTC, no zone). Formats in UTC so the displayed
-// calendar date doesn't depend on the runner's timezone.
-export function fmtDate(d) {
+// Accepts ISO 8601 (Substack API), RFC 822 (RSS), rss2json's
+// "YYYY-MM-DD HH:MM:SS" (UTC, no zone), or a timestamp in ms.
+// Returns ms since the epoch, or NaN.
+export function toTime(d) {
+  if (typeof d === 'number') return d;
   let s = String(d || '').trim();
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
-  const t = Date.parse(s);
+  return Date.parse(s);
+}
+
+// Formats in UTC so the displayed calendar date doesn't depend on the
+// runner's timezone.
+export function fmtDate(d) {
+  const t = toTime(d);
   if (isNaN(t)) return '';
   return new Date(t).toLocaleDateString('en-US', {
     month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
@@ -53,7 +61,8 @@ function decodeEntities(s) {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
-// ---- Parsers: each returns [{ title, link, date }] (date already formatted) ----
+// ---- Parsers: each returns [{ title, link, date, ts }] ----
+// date is formatted for display; ts (ms) is for comparing sources.
 
 export function parseSubstackApi(json) {
   if (!Array.isArray(json)) throw new Error('API response is not an array');
@@ -61,6 +70,7 @@ export function parseSubstackApi(json) {
     title: (p.title || '').trim(),
     link:  (p.canonical_url || '').trim(),
     date:  fmtDate(p.post_date),
+    ts:    toTime(p.post_date),
   }));
 }
 
@@ -75,6 +85,7 @@ export function parseRss(xml) {
     title: field(item, 'title'),
     link:  field(item, 'link'),
     date:  fmtDate(field(item, 'pubDate')),
+    ts:    toTime(field(item, 'pubDate')),
   }));
 }
 
@@ -85,6 +96,7 @@ export function parseJsonFeed(json) {
     title: (it.title || '').trim(),
     link:  (it.url || it.external_url || '').trim(),
     date:  fmtDate(it.date_published),
+    ts:    toTime(it.date_published),
   }));
 }
 
@@ -96,20 +108,25 @@ export function parseRss2json(json) {
     title: (it.title || '').trim(),
     link:  (it.link || '').trim(),
     date:  fmtDate(it.pubDate),
+    ts:    toTime(it.pubDate),
   }));
 }
 
 // ---- Fetching ----
 
 const FEED = `${SUBSTACK}/feed`;
+// Relays cache by URL: feed2json kept serving a copy of the feed frozen on
+// 17 Nov 2026, so three new essays never appeared. Substack ignores unknown
+// query parameters, so a per-run timestamp makes each relay fetch it fresh.
+const FRESH_FEED = `${FEED}?t=${Date.now()}`;
 const SOURCES = [
-  { name: 'feed2json',    url: 'https://feed2json.org/convert?url=' + encodeURIComponent(FEED),
+  { name: 'feed2json',    url: 'https://feed2json.org/convert?url=' + encodeURIComponent(FRESH_FEED),
     kind: 'json', parse: parseJsonFeed },
   { name: 'Substack API', url: `${SUBSTACK}/api/v1/posts?limit=${COUNT}`, kind: 'json', parse: parseSubstackApi },
   { name: 'RSS feed',     url: FEED,                                      kind: 'text', parse: parseRss },
-  { name: 'allorigins',   url: 'https://api.allorigins.win/raw?url=' + encodeURIComponent(FEED),
+  { name: 'allorigins',   url: 'https://api.allorigins.win/raw?url=' + encodeURIComponent(FRESH_FEED),
     kind: 'text', parse: parseRss },
-  { name: 'rss2json',     url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(FEED),
+  { name: 'rss2json',     url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(FRESH_FEED),
     kind: 'json', parse: parseRss2json },
 ];
 
@@ -161,17 +178,20 @@ async function trySource(src, attempts = 2) {
 }
 
 async function main() {
-  let items = null;
+  // Ask every source and keep the one whose newest essay is most recent.
+  // Taking the first source that answered let a stale relay win silently:
+  // in Nov 2026 every run "succeeded" while the page fell three essays behind.
+  const results = [];
   for (const src of SOURCES) {
     console.log(`Trying ${src.name}…`);
-    items = await trySource(src);
-    if (items) {
-      console.log(`  OK via ${src.name}.`);
-      annotate('notice', 'Essays fetched', `via ${src.name}`);
-      break;
+    const got = await trySource(src);
+    if (got) {
+      const newest = Math.max(...got.map((p) => p.ts || 0));
+      console.log(`  OK via ${src.name}; newest essay ${fmtDate(newest) || 'undated'}.`);
+      results.push({ src, items: got, newest });
     }
   }
-  if (!items) {
+  if (!results.length) {
     // Deliberately not a job failure (Doug's choice, 2026-10-21): a failed
     // run emails him every six hours, and an essay list that's a little stale
     // costs little because he posts rarely. The warning annotation still
@@ -181,7 +201,17 @@ async function main() {
     console.error('All essay sources failed; leaving index.html unchanged.');
     return;
   }
-  items = items.slice(0, COUNT);
+  // Ties go to the earlier source in the list.
+  const best = results.reduce((a, b) => (b.newest > a.newest ? b : a));
+  for (const r of results) {
+    if (r.newest < best.newest) {
+      annotate('warning', `Stale essay source: ${r.src.name}`,
+        `newest essay ${fmtDate(r.newest) || 'undated'}, but ${best.src.name} has ${fmtDate(best.newest)}`);
+    }
+  }
+  console.log(`Using ${best.src.name}.`);
+  annotate('notice', 'Essays fetched', `via ${best.src.name}`);
+  const items = [...best.items].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, COUNT);
 
   const rows = items.map((p) =>
     `${INDENT}<a class="essay reveal" href="${esc(p.link)}" target="_blank" rel="noopener">` +
