@@ -12,23 +12,27 @@
   --ink:              #0b1c2c;  /* darkest, type on ivory */
   --stillwater:       #7fa0a2;  /* dusty blue-grey (main secondary) */
   --stillwater-deep:  #649b9b;  /* richer teal (patreon panel variant) */
+  --stillwater-text:  #426666;  /* stillwater for text on light (AA) */
   --stillwater-soft:  #a8c0c1;
   --parchment:        #d7d2c8;  /* cream linework */
   --ivory:            #efeae0;  /* warm page background */
   --ivory-deep:       #e3dccf;
   --smoke:            #52585e;  /* muted body on ivory */
-  --mist:             #8a8f95;  /* captions / tertiary */
+  --mist:             #8a8f95;  /* decorative gray (icons, rules) */
+  --mist-text:        #5c6065;  /* captions / tertiary text (AA) */
   --ember:            #f06e32;  /* book-cover accent, use sparingly */
   --ember-deep:       #d55a22;
+  --link:             #a0441a;  /* ember for text on light (AA) */
+  --on-ember:         var(--ink);
   --white-true:       #ffffff;  /* use almost never */
 
   /* Semantic foreground / background */
   --fg-1:             var(--ink);        /* primary text on light */
   --fg-2:             var(--smoke);      /* secondary */
-  --fg-3:             var(--mist);       /* tertiary, captions */
+  --fg-3:             var(--mist-text);      /* tertiary, captions */
   --fg-inv-1:         var(--parchment);  /* primary text on night */
   --fg-inv-2:         rgba(215,210,200,0.72);
-  --fg-inv-3:         rgba(215,210,200,0.48);
+  --fg-inv-3:         rgba(215,210,200,0.64);
 
   --bg-1:             var(--ivory);      /* primary surface, light */
   --bg-2:             var(--ivory-deep); /* secondary surface */
